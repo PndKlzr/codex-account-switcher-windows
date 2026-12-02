@@ -1,0 +1,23 @@
+# Local editor state
+.vscode/
+.idea/
+
+# Generated shortcuts / logs
+*.lnk
+*.log
+*.bak
+
+# Local account and app state (never commit credentials or databases)
+auth.json
+**/auth.json
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+tokens.json
+**/tokens.json
+.env
+.env.*
+
+# Python cache
+__pycache__/
