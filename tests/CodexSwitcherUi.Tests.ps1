@@ -154,6 +154,7 @@ function Invoke-CodexSwitcherUiTests {
     Assert-CodexUi ($clearAuth.Contains('ui-test-only')) 'unprotected export warns and then carries the synthetic auth payload'
 
     Invoke-CodexUiClick (F ImportAccountsButton)
+    Assert-CodexUi ($popup.IsOpen -and $script:ImportPasswordField) 'deferred import continuation opens password prompt for encrypted fixture'
     $script:ImportPasswordField.Password = 'synthetic-ui-passphrase-2026'
     Invoke-CodexUiClick (Find-CodexUiButton $popup.Child 'Continuar')
     $countBeforeImport = $script:Accounts.Count
