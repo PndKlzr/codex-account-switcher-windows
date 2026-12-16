@@ -230,6 +230,10 @@ try {
     Export-CodexPortableAccounts -ProfilesRoot $portableSource -Keys @($portableA.Key,$portableB.Key) -Password $portablePassword -Path $portableBundle | Out-Null
     Assert-True ((Get-CodexPortableBundleKind -Path $portableBundle).Encrypted) 'encrypted format is identified without attempting decryption'
     Assert-True (([IO.File]::ReadAllText($portableBundle)).Contains('ONLY_SYNTHETIC_') -eq $false) 'encrypted export does not expose synthetic auth text in plaintext'
+    $invalidPortableKeyBundle = Join-Path $testRoot 'invalid-display-name-as-key.codexaccounts'
+    $invalidPortableKeyMessage = ''
+    try { Export-CodexPortableAccounts -ProfilesRoot $portableSource -Keys @($portableA.Name) -Password $portablePassword -Path $invalidPortableKeyBundle | Out-Null } catch { $invalidPortableKeyMessage = $_.Exception.Message }
+    Assert-True ($invalidPortableKeyMessage -match 'conta selecionada não existe' -and -not (Test-Path -LiteralPath $invalidPortableKeyBundle)) 'core rejects a display name passed as an internal key with a clear error before creating an export'
     $vectorPassword = [Text.Encoding]::ASCII.GetBytes('password'); $vectorSalt = [Text.Encoding]::ASCII.GetBytes('salt')
     $vectorKey = [CodexProfiles.NativePbkdf2]::Derive($vectorPassword,$vectorSalt,1,32)
     Assert-Equal ([BitConverter]::ToString($vectorKey).Replace('-','').ToLowerInvariant()) '120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b' 'Windows CNG PBKDF2-HMAC-SHA-256 matches the RFC test vector'

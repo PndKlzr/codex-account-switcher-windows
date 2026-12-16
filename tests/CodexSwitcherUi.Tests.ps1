@@ -93,7 +93,31 @@ function Invoke-CodexSwitcherUiTests {
     Invoke-CodexUiClick (Find-CodexUiButton $popup.Child 'Salvar login')
     Assert-CodexUi (Test-Path -LiteralPath (Join-Path (Join-Path $profilesRoot 'pessoal') 'auth.json')) 'salvar login atual grava somente no diretório sintético da conta selecionada'
 
+    $renamedPortableAccount = Rename-CodexAccountRecord -Path $accountsPath -Key $key -Name 'Férias da Júlia'
+    $renamedPortableAuth = Join-Path (Join-Path $profilesRoot $renamedPortableAccount.Key) 'auth.json'
+    New-Item -ItemType Directory -Path (Split-Path -Parent $renamedPortableAuth) -Force | Out-Null
+    [IO.File]::WriteAllText($renamedPortableAuth, '{"fixture":"RENAMED_UI_ONLY"}', (New-Object System.Text.UTF8Encoding($false)))
+    Set-CodexSecretAcl -Path $renamedPortableAuth
+    $accentedPortableAccount = Add-CodexAccountRecord -Path $accountsPath -Name 'Conta Pública'
+    $accentedPortableAuth = Join-Path (Join-Path $profilesRoot $accentedPortableAccount.Key) 'auth.json'
+    New-Item -ItemType Directory -Path (Split-Path -Parent $accentedPortableAuth) -Force | Out-Null
+    [IO.File]::WriteAllText($accentedPortableAuth, '{"fixture":"ACCENTED_UI_ONLY"}', (New-Object System.Text.UTF8Encoding($false)))
+    Set-CodexSecretAcl -Path $accentedPortableAuth
+    Assert-CodexUi ($renamedPortableAccount.Key -eq $key -and $renamedPortableAccount.Name -eq 'Férias da Júlia' -and $accentedPortableAccount.Key -ne $accentedPortableAccount.Name) 'portable export fixtures have display names with spaces/accents distinct from stable keys'
+    $script:Accounts = @(Get-CodexAccounts -Path $accountsPath)
+    Render-Rows
+
     $uiStateBeforePortable = (Get-CodexSwitcherState -StoreRoot $profilesRoot | ConvertTo-Json -Compress)
+    Invoke-CodexUiClick (F ExportAccountsButton)
+    Invoke-CodexUiClick (Find-CodexUiButton $popup.Child 'portable:Férias da Júlia')
+    Invoke-CodexUiClick $script:PopupSaveButton
+    Invoke-CodexUiClick $script:PopupSaveButton
+    $script:ExportPasswordOne.Password = 'synthetic-ui-export-passphrase-2026'
+    $script:ExportPasswordTwo.Password = 'synthetic-ui-export-passphrase-2026'
+    Invoke-CodexUiClick (Find-CodexUiButton $popup.Child 'Exportar')
+    $singleRenamedPreview = @(Get-CodexPortableAccountPreview -Path $script:PortableTestExportPath -Password (ConvertTo-SecureString 'synthetic-ui-export-passphrase-2026' -AsPlainText -Force))
+    Assert-CodexUi ($singleRenamedPreview.Count -eq 1 -and $singleRenamedPreview[0].Name -eq 'Férias da Júlia') 'individual export resolves the selected display name to its internal key after account rename'
+
     Invoke-CodexUiClick (F ExportAccountsButton)
     Invoke-CodexUiClick (Find-CodexUiButton $popup.Child 'Todas')
     Assert-CodexUi (@($script:PortableSelection.Keys | Where-Object { $script:PortableSelection[$_] }).Count -gt 0) 'select-all marks the portable export choices'
@@ -105,6 +129,8 @@ function Invoke-CodexSwitcherUiTests {
     Invoke-CodexUiClick (Find-CodexUiButton $popup.Child 'Exportar')
     Assert-CodexUi (Test-Path -LiteralPath $script:PortableTestExportPath -PathType Leaf) 'export WPF flow creates a portable file from selected saved accounts'
     Assert-CodexUi (-not ([IO.File]::ReadAllText($script:PortableTestExportPath).Contains('ui-test-only'))) 'UI export does not write fixture auth in plaintext'
+    $multiplePortablePreview = @(Get-CodexPortableAccountPreview -Path $script:PortableTestExportPath -Password (ConvertTo-SecureString 'synthetic-ui-export-passphrase-2026' -AsPlainText -Force))
+    Assert-CodexUi ($multiplePortablePreview.Count -eq 3 -and @($multiplePortablePreview | Where-Object Name -EQ 'Férias da Júlia').Count -eq 1 -and @($multiplePortablePreview | Where-Object Name -EQ 'Conta Pública').Count -eq 1) 'multiple export resolves renamed and accented display names to internal keys'
 
     Invoke-CodexUiClick (F ExportAccountsButton)
     Invoke-CodexUiClick (Find-CodexUiButton $popup.Child 'Todas')

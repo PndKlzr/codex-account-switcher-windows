@@ -856,8 +856,9 @@ function Export-CodexPortableAccounts {
     $accounts = @(Get-CodexAccounts -Path (Join-Path $ProfilesRoot 'accounts.json'))
     $payload = @(); $authBuffers = @()
     foreach ($key in $selectedKeys) {
-        $account = @($accounts | Where-Object Key -EQ $key)[0]
-        if (-not $account) { throw 'Uma conta selecionada não existe.' }
+        $matchingAccounts = @($accounts | Where-Object Key -EQ $key)
+        if ($matchingAccounts.Count -ne 1) { throw 'A conta selecionada não existe. Use a chave interna do cadastro.' }
+        $account = $matchingAccounts[0]
         $authPath = Join-Path (Join-Path $ProfilesRoot $key) 'auth.json'
         if (-not (Test-Path -LiteralPath $authPath -PathType Leaf)) { throw "A conta '$($account.Name)' não tem autenticação salva." }
         $bytes = [IO.File]::ReadAllBytes($authPath)
