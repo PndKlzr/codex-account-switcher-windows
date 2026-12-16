@@ -1,0 +1,39 @@
+﻿CODEX ACCOUNT SWITCHER — WINDOWS
+
+INSTALAR OU ATUALIZAR
+
+1. Extraia o ZIP inteiro para uma pasta normal do computador.
+2. Abra essa pasta e clique duas vezes em Instalar.cmd.
+3. Aguarde o instalador terminar. Ele cria ou atualiza o atalho
+   "Codex Alternar Conta" na Área de Trabalho e no Menu Iniciar.
+
+O Windows PowerShell 5.1 já vem com o Windows. Não precisa abrir o PowerShell,
+digitar comandos, instalar ferramentas ou executar os arquivos da pasta scripts.
+
+USO DIÁRIO
+
+Use somente o atalho "Codex Alternar Conta" para escolher a conta e abrir o
+ChatGPT. O seletor não deixa uma janela de console visível. Confira no ChatGPT
+qual conta abriu quando o alternador pedir confirmação de identidade.
+
+ATUALIZAR
+
+Extraia o ZIP da nova versão em uma pasta e clique duas vezes em Instalar.cmd.
+O atualizador preserva o cadastro, as autenticações e o estado do alternador.
+
+Se a instalação apresentar erro, mantenha a pasta extraída e anote a mensagem.
+Não apague manualmente pastas em %LOCALAPPDATA%\CodexProfiles.
+
+LEVAR CONTAS PARA OUTRO COMPUTADOR
+
+Em Gerenciar contas, escolha Exportar contas. Selecione uma, várias ou todas
+as contas com login salvo. A proteção por senha vem ativada; crie uma senha longa e guarde o arquivo
+.codexaccounts em local privado. No outro computador, escolha Importar contas,
+selecione o arquivo. O aplicativo pedirá senha somente se ele estiver protegido. Depois, marque as contas para importar. A importação
+não muda a conta ativa e não sobrescreve uma conta de mesmo nome.
+
+Sem senha, o arquivo expõe credenciais recuperáveis a qualquer pessoa com acesso. A exportação sem senha exige confirmação e só deve ser usada se a política corporativa permitir. Para pacotes protegidos, guarde a senha separadamente,
+confirme com o administrador as regras de contas de trabalho gerenciadas e
+apague as cópias quando não precisar mais delas. Tokens podem expirar ou ser
+revogados; usar a mesma autenticação em vários computadores pode causar
+conflito. A importação não garante que o login continue válido.

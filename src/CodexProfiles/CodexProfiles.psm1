@@ -933,7 +933,9 @@ function Invoke-CodexDesktopLaunch {
     $sharedAuth = Join-Path $sharedHome 'auth.json'
     $swapDirectory = Join-Path $env:LOCALAPPDATA 'CodexProfiles\auth-swap'
     $recoveryAuth = Join-Path $swapDirectory 'base-auth-recovery.json'
-    $mutex = [Threading.Mutex]::new($false, 'Local\CodexProfiles.SharedHome.AuthSwap')
+    # The legacy profile launcher shares the auth file with the account switcher;
+    # both flows must hold the same lock while they replace or launch it.
+    $mutex = [Threading.Mutex]::new($false, 'Local\CodexProfiles.AccountSwitcher')
     $mutexHeld = $false
     $authStaged = $false
     $sharedStateSafe = $false

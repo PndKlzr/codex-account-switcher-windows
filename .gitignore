@@ -6,6 +6,14 @@
 *.lnk
 *.log
 *.bak
+*.tmp
+*.codex-switcher-*
+*.codexaccounts
+**/.portable-import/
+*-auth*.json
+**/auth-swap/
+**/shortcut-backups/
+Microsoft/Windows/PowerShell/ModuleAnalysisCache
 
 # Local account and app state (never commit credentials or databases)
 auth.json
