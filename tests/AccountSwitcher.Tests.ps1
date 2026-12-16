@@ -273,6 +273,73 @@ try {
     Assert-Equal @(Get-CodexAccounts -Path $singleTargetAccounts).Count 3 'single-account selection imports only the selected fixture alongside the two defaults'
     $conflictRejected = $false; try { Import-CodexPortableAccounts -ProfilesRoot $portableTarget -Path $portableBundle -Password $portablePassword -Names @('Synthetic Alpha') | Out-Null } catch { $conflictRejected = $_.Exception.Message -match 'Conflito de nome' }
     Assert-True $conflictRejected 'name conflict is explicit and does not overwrite the saved credential'
+
+    # Explicit import decisions cover filling an empty record, replacing only after
+    # an explicit choice, importing under another name, ignoring, and rollback.
+    $choiceTarget = Join-Path $testRoot 'portable-choice-target'; New-Item -ItemType Directory -Path $choiceTarget -Force | Out-Null
+    $choiceAccountsPath = Join-Path $choiceTarget 'accounts.json'; $null = New-CodexAccountStore -Path $choiceAccountsPath
+    $fillRecord = Add-CodexAccountRecord -Path $choiceAccountsPath -Name 'Synthetic Alpha'
+    $replaceRecord = Add-CodexAccountRecord -Path $choiceAccountsPath -Name 'Synthetic Beta'
+    $replaceAuthPath = Join-Path (Join-Path $choiceTarget $replaceRecord.Key) 'auth.json'; New-Item -ItemType Directory -Path (Split-Path -Parent $replaceAuthPath) -Force | Out-Null
+    [IO.File]::WriteAllText($replaceAuthPath,'{"fixture":"OLD_REPLACE_AUTH"}')
+    $filled = @(Import-CodexPortableAccounts -ProfilesRoot $choiceTarget -Path $portableBundle -Password $portablePassword -Choices @(
+        [pscustomobject]@{Name='Synthetic Alpha';Action='Fill';TargetKey=$fillRecord.Key}
+    ))
+    Assert-Equal $filled.Count 1 'explicit Fill reports the imported synthetic account'
+    Assert-True (Test-Path -LiteralPath (Join-Path (Join-Path $choiceTarget $fillRecord.Key) 'auth.json')) 'Fill populates an existing account record without creating a duplicate'
+    $beforeReplaceHash = (Get-FileHash -LiteralPath $replaceAuthPath -Algorithm SHA256).Hash
+    $replaced = @(Import-CodexPortableAccounts -ProfilesRoot $choiceTarget -Path $portableBundle -Password $portablePassword -Choices @(
+        [pscustomobject]@{Name='Synthetic Beta';Action='Replace';TargetKey=$replaceRecord.Key}
+    ))
+    Assert-Equal $replaced.Count 1 'explicit Replace reports the imported synthetic account'
+    Assert-True ((Get-FileHash -LiteralPath $replaceAuthPath -Algorithm SHA256).Hash -ne $beforeReplaceHash) 'Replace changes the existing auth only after explicit action selection'
+    $renamed = @(Import-CodexPortableAccounts -ProfilesRoot $choiceTarget -Path $portableBundle -Password $portablePassword -Choices @(
+        [pscustomobject]@{Name='Synthetic Alpha';Action='Rename';NewName='Conta portátil separada'}
+    ))
+    Assert-Equal $renamed.Count 1 'explicit Rename imports the selected fixture under another display name'
+    Assert-Equal @((Get-CodexAccounts -Path $choiceAccountsPath | Where-Object Name -EQ 'Conta portátil separada').Count) 1 'renamed import preserves spaces and display-name/key separation'
+    $ignoredBefore = (Get-FileHash -LiteralPath $choiceAccountsPath -Algorithm SHA256).Hash
+    $ignored = @(Import-CodexPortableAccounts -ProfilesRoot $choiceTarget -Path $portableBundle -Password $portablePassword -Choices @(
+        [pscustomobject]@{Name='Synthetic Beta';Action='Ignore';TargetKey=$replaceRecord.Key}
+    ))
+    Assert-Equal $ignored.Count 0 'Ignore performs no writes'
+    Assert-Equal (Get-FileHash -LiteralPath $choiceAccountsPath -Algorithm SHA256).Hash $ignoredBefore 'Ignore leaves the account registry unchanged'
+    $emptyTargetRecord = Add-CodexAccountRecord -Path $choiceAccountsPath -Name 'Empty Synthetic Destination'
+    $replaceRejected = $false; try { Import-CodexPortableAccounts -ProfilesRoot $choiceTarget -Path $portableBundle -Password $portablePassword -Choices @([pscustomobject]@{Name='Synthetic Alpha';Action='Replace';TargetKey=$emptyTargetRecord.Key}) | Out-Null } catch { $replaceRejected = $_.Exception.Message -match 'não possui login salvo' }
+    Assert-True $replaceRejected 'Replace is rejected for an account without saved auth'
+    $fillRejected = $false; try { Import-CodexPortableAccounts -ProfilesRoot $choiceTarget -Path $portableBundle -Password $portablePassword -Choices @([pscustomobject]@{Name='Synthetic Beta';Action='Fill';TargetKey=$replaceRecord.Key}) | Out-Null } catch { $fillRejected = $_.Exception.Message -match 'já possui login salvo' }
+    Assert-True $fillRejected 'Fill is rejected for an account that already has saved auth'
+
+    $choiceRecoveryRoot = Join-Path $testRoot 'portable-choice-recovery'; New-Item -ItemType Directory -Path $choiceRecoveryRoot -Force | Out-Null
+    $choiceRecoveryAccounts = Join-Path $choiceRecoveryRoot 'accounts.json'; $null = New-CodexAccountStore -Path $choiceRecoveryAccounts
+    $recoveryTarget = Add-CodexAccountRecord -Path $choiceRecoveryAccounts -Name 'Synthetic Replace Recovery'
+    $recoveryTargetDir = Join-Path $choiceRecoveryRoot $recoveryTarget.Key; New-Item -ItemType Directory -Path $recoveryTargetDir -Force | Out-Null
+    $recoveryTargetAuth = Join-Path $recoveryTargetDir 'auth.json'; [IO.File]::WriteAllText($recoveryTargetAuth,'{"fixture":"AUTH_BEFORE_INTERRUPTION"}')
+    $recoveryAuthBackupRoot = Join-Path $choiceRecoveryRoot '.portable-import'; New-Item -ItemType Directory -Path $recoveryAuthBackupRoot -Force | Out-Null; Set-CodexSecretAcl -Path $recoveryAuthBackupRoot
+    $recoveryChoiceStage = Join-Path $recoveryAuthBackupRoot ('stage-' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Path $recoveryChoiceStage -Force | Out-Null
+    $recoveryNewAuth = '{"fixture":"AUTH_DURING_INTERRUPTION"}'; [IO.File]::WriteAllText($recoveryTargetAuth,$recoveryNewAuth)
+    $recoveryAuthBackup = Join-Path $recoveryAuthBackupRoot ('auth-before-' + $recoveryTarget.Key + '.bin'); [IO.File]::WriteAllText($recoveryAuthBackup,'{"fixture":"AUTH_BEFORE_INTERRUPTION"}')
+    $recoveryAccountsBackup = Join-Path $recoveryAuthBackupRoot 'accounts-before.json'; [IO.File]::Copy($choiceRecoveryAccounts,$recoveryAccountsBackup)
+    $recoveryAccountsHash = (Get-FileHash $recoveryAccountsBackup -Algorithm SHA256).Hash
+    $recoveryNewHash = (Get-FileHash $recoveryTargetAuth -Algorithm SHA256).Hash
+    $recoveryOldHash = (Get-FileHash $recoveryAuthBackup -Algorithm SHA256).Hash
+    $recoveryJournalV2 = [pscustomobject]@{version=2;phase='prepared';accountsPath=$choiceRecoveryAccounts;originalPath=$recoveryAccountsBackup;originalHash=$recoveryAccountsHash;stage=$recoveryChoiceStage;keys=@();writeKeys=@($recoveryTarget.Key);authHashes=[pscustomobject]@{$recoveryTarget.Key=$recoveryNewHash};originalAuth=[pscustomobject]@{$recoveryTarget.Key=[pscustomobject]@{existed=$true;hash=$recoveryOldHash;backup=$recoveryAuthBackup}}}
+    [IO.File]::WriteAllText((Join-Path $recoveryAuthBackupRoot 'transaction.json'),(ConvertTo-Json $recoveryJournalV2 -Depth 8),(New-Object System.Text.UTF8Encoding($false)))
+    $null = Restore-CodexPortableImportTransaction -ProfilesRoot $choiceRecoveryRoot
+    Assert-Equal ([IO.File]::ReadAllText($recoveryTargetAuth)) '{"fixture":"AUTH_BEFORE_INTERRUPTION"}' 'v2 rollback restores the prior auth bytes for an interrupted replacement'
+    Assert-True (-not (Test-Path -LiteralPath $recoveryAuthBackupRoot)) 'v2 rollback removes only the completed synthetic transaction directory'
+
+    $externalChangeRoot=Join-Path $testRoot 'portable-recovery-external-change';New-Item -ItemType Directory -Path $externalChangeRoot -Force|Out-Null
+    $externalAccounts=Join-Path $externalChangeRoot 'accounts.json';$null=New-CodexAccountStore -Path $externalAccounts;$externalRecord=Add-CodexAccountRecord -Path $externalAccounts -Name 'External Change Fixture'
+    $externalDir=Join-Path $externalChangeRoot $externalRecord.Key;New-Item -ItemType Directory -Path $externalDir -Force|Out-Null;$externalAuth=Join-Path $externalDir 'auth.json';$priorExternalAuth='{"fixture":"ORIGINAL_AUTH"}';$changedExternalAuth='{"fixture":"CHANGED_OUTSIDE_TRANSACTION"}';[IO.File]::WriteAllText($externalAuth,$changedExternalAuth)
+    $externalTx=Join-Path $externalChangeRoot '.portable-import';New-Item -ItemType Directory -Path $externalTx -Force|Out-Null;Set-CodexSecretAcl -Path $externalTx;$externalStage=Join-Path $externalTx ('stage-'+[guid]::NewGuid().ToString('N'));New-Item -ItemType Directory -Path $externalStage -Force|Out-Null
+    $externalAccountsBackup=Join-Path $externalTx 'accounts-before.json';[IO.File]::Copy($externalAccounts,$externalAccountsBackup);$externalAuthBackup=Join-Path $externalTx ('auth-before-'+$externalRecord.Key+'.bin');[IO.File]::WriteAllText($externalAuthBackup,$priorExternalAuth)
+    $externalExpectedNew='{"fixture":"EXPECTED_TRANSACTION_AUTH"}';$externalJournal=[pscustomobject]@{version=2;phase='prepared';accountsPath=$externalAccounts;originalPath=$externalAccountsBackup;originalHash=(Get-FileHash $externalAccountsBackup -Algorithm SHA256).Hash;stage=$externalStage;keys=@();writeKeys=@($externalRecord.Key);authHashes=[pscustomobject]@{$externalRecord.Key=(Get-FileHash (Join-Path $testRoot 'new-auth.fixture') -Algorithm SHA256).Hash};originalAuth=[pscustomobject]@{$externalRecord.Key=[pscustomobject]@{existed=$true;hash=(Get-FileHash $externalAuthBackup -Algorithm SHA256).Hash;backup=$externalAuthBackup}}}
+    [IO.File]::WriteAllText((Join-Path $externalTx 'transaction.json'),(ConvertTo-Json $externalJournal -Depth 8),(New-Object System.Text.UTF8Encoding($false)))
+    $externalRecoveryRejected=$false;try{$null=Restore-CodexPortableImportTransaction -ProfilesRoot $externalChangeRoot}catch{$externalRecoveryRejected=$_.Exception.Message -match 'mudou após a interrupção'}
+    Assert-True $externalRecoveryRejected 'v2 recovery refuses to overwrite auth changed outside the interrupted transaction'
+    Assert-Equal ([IO.File]::ReadAllText($externalAuth)) $changedExternalAuth 'external auth bytes remain untouched when rollback detects an unexpected change'
+    Assert-True (Test-Path -LiteralPath (Join-Path $externalTx 'transaction.json')) 'recovery journal and backups remain available after a conflict'
     $emptySelectionRejected = $false; try { Import-CodexPortableAccounts -ProfilesRoot $portableSingleTarget -Path $portableBundle -Password $portablePassword -Names @() | Out-Null } catch { $emptySelectionRejected = $true }
     Assert-True $emptySelectionRejected 'empty import selection is rejected without changing the target'
 
@@ -506,7 +573,9 @@ finally {
     Remove-Module CodexSwitcherCore -ErrorAction SilentlyContinue
     $resolvedTestRoot = [IO.Path]::GetFullPath($testRoot)
     $tempPrefix = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\') + '\'
-    if ($resolvedTestRoot.StartsWith($tempPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+    if ($resolvedTestRoot.StartsWith($tempPrefix, [StringComparison]::OrdinalIgnoreCase) -and $env:CODEX_KEEP_TEST_FIXTURES -ne '1') {
         Remove-Item -LiteralPath $resolvedTestRoot -Recurse -Force -ErrorAction SilentlyContinue
+    } elseif ($resolvedTestRoot.StartsWith($tempPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        Write-Output "Synthetic test fixtures preserved at $resolvedTestRoot"
     }
 }

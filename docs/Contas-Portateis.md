@@ -18,7 +18,7 @@ O aplicativo não grava essa senha nem a inclui em argumentos, logs ou arquivos 
 1. Instale ou atualize o Account Switcher no computador de destino.
 2. Abra **Gerenciar contas → Importar contas** e selecione o arquivo. O aplicativo identifica o formato e solicita senha apenas para pacotes protegidos.
 3. Confira a lista autenticada de contas e marque quais deseja importar.
-4. Se houver conflito de nome, nenhuma autenticação será substituída: renomeie a conta local existente ou gere um pacote sem essa conta e tente novamente.
+4. Se o nome já existir, escolha o que fazer. Uma conta sem login salvo pode ser preenchida. Para uma conta com login salvo, escolha **Substituir**, **Importar com outro nome** ou **Ignorar**. A autenticação só é trocada após a escolha explícita de substituir.
 5. Depois da importação, alterne para a conta e confira a identidade mostrada pelo ChatGPT Desktop.
 
 A importação valida formato, versão, senha, integridade e os `auth.json` antes de escrever. Ela cria credenciais locais com ACL restrita, não altera a autenticação atualmente ativa e não abre o ChatGPT. Um diário local recupera a operação se ela for interrompida.

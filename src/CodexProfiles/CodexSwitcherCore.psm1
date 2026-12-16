@@ -919,7 +919,22 @@ function Restore-CodexPortableImportTransaction {
     if (-not (Test-Path -LiteralPath $journalPath -PathType Leaf)) { return $false }
     $journal = [IO.File]::ReadAllText($journalPath, [Text.Encoding]::UTF8) | ConvertFrom-Json -ErrorAction Stop
     $journalProperties = @($journal.PSObject.Properties.Name)
-    if ($journal.version -ne 1 -or $journal.phase -notin @('prepared','committed') -or -not $journal.originalPath -or -not $journal.accountsPath -or -not $journal.stage -or 'keys' -notin $journalProperties -or 'authHashes' -notin $journalProperties -or [string]$journal.originalHash -notmatch '^[A-Fa-f0-9]{64}$') { throw 'O diário de importação portátil é inválido; preserve a pasta .portable-import.' }
+    if ($journal.version -notin @(1,2) -or $journal.phase -notin @('prepared','committed') -or -not $journal.originalPath -or -not $journal.accountsPath -or -not $journal.stage -or 'keys' -notin $journalProperties -or 'authHashes' -notin $journalProperties -or [string]$journal.originalHash -notmatch '^[A-Fa-f0-9]{64}$') { throw 'O diário de importação portátil é inválido; preserve a pasta .portable-import.' }
+    if ($journal.version -eq 2 -and ('writeKeys' -notin $journalProperties -or 'originalAuth' -notin $journalProperties -or $null -eq $journal.originalAuth -or $null -eq $journal.authHashes)) { throw 'O diário v2 de importação está incompleto; preserve a pasta .portable-import.' }
+    if ($journal.version -eq 2) {
+        $writeKeys = @($journal.writeKeys | ForEach-Object { [string]$_ })
+        $originalAuthKeys = @($journal.originalAuth.PSObject.Properties | ForEach-Object { [string]$_.Name })
+        if (-not $writeKeys.Count -or $writeKeys.Count -gt 50 -or @($writeKeys | Select-Object -Unique).Count -ne $writeKeys.Count -or @($originalAuthKeys | Select-Object -Unique).Count -ne $originalAuthKeys.Count) { throw 'O diário v2 contém destinos vazios, repetidos ou acima do limite; preserve-o.' }
+        foreach ($key in $writeKeys) {
+            if ($key -notmatch '^[a-z0-9]+(?:-[a-z0-9]+)*$' -or $key -notin $originalAuthKeys -or $key -notin @($journal.authHashes.PSObject.Properties | ForEach-Object { [string]$_.Name })) { throw 'O diário v2 contém um destino de autenticação inválido; preserve-o.' }
+            $meta = $journal.originalAuth.PSObject.Properties[$key].Value
+            $expectedHash = [string]$journal.authHashes.PSObject.Properties[$key].Value
+            if (-not $meta.PSObject.Properties['existed'] -or $expectedHash -notmatch '^[A-Fa-f0-9]{64}$') { throw 'O diário v2 contém metadados de autenticação incompletos; preserve-o.' }
+            if ([bool]$meta.existed -and ([string]$meta.hash -notmatch '^[A-Fa-f0-9]{64}$' -or -not $meta.backup)) { throw 'O diário v2 não tem um backup verificável para uma autenticação anterior; preserve-o.' }
+        }
+        foreach ($key in @($journal.keys)) { if ([string]$key -notin $writeKeys) { throw 'O diário v2 lista uma conta nova fora dos destinos graváveis; preserve-o.' } }
+        foreach ($key in $originalAuthKeys) { if ($key -notin $writeKeys) { throw 'O diário v2 contém metadados fora dos destinos graváveis; preserve-o.' } }
+    }
     $rootFull = [IO.Path]::GetFullPath($ProfilesRoot).TrimEnd('\') + '\'
     $expectedAccounts = [IO.Path]::GetFullPath((Join-Path $ProfilesRoot 'accounts.json'))
     $expectedBackup = [IO.Path]::GetFullPath((Join-Path $transactionRoot 'accounts-before.json'))
@@ -935,6 +950,31 @@ function Restore-CodexPortableImportTransaction {
         if (Test-Path -LiteralPath $expectedAccounts -PathType Leaf) { [IO.File]::Replace($restoreTemp, $expectedAccounts, $restoreBackup) } else { [IO.File]::Move($restoreTemp, $expectedAccounts) }
         if ((Get-CodexFileSha256 -Path $expectedAccounts) -ne [string]$journal.originalHash) { throw 'A lista de contas não foi restaurada integralmente; preserve o diário e o backup.' }
         if (Test-Path -LiteralPath $restoreBackup -PathType Leaf) { [IO.File]::Delete($restoreBackup) }
+        if ($journal.version -eq 2) {
+            foreach ($entry in @($journal.originalAuth.PSObject.Properties)) {
+                $key = [string]$entry.Name; $meta = $entry.Value
+                if ($key -notmatch '^[a-z0-9]+(?:-[a-z0-9]+)*$') { throw 'O diário contém uma chave de autenticação inválida.' }
+                $accountDir = [IO.Path]::GetFullPath((Join-Path $ProfilesRoot $key))
+                if (-not $accountDir.StartsWith($rootFull, [StringComparison]::OrdinalIgnoreCase)) { throw 'O diário aponta para fora da pasta de contas.' }
+                $authPath = Join-Path $accountDir 'auth.json'
+                if ($meta.existed) {
+                    $backupPath = [IO.Path]::GetFullPath([string]$meta.backup)
+                    if (-not $backupPath.StartsWith([IO.Path]::GetFullPath($transactionRoot).TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $backupPath -PathType Leaf) -or (Get-CodexFileSha256 -Path $backupPath) -ne [string]$meta.hash) { throw 'O backup anterior da autenticação não confere; preserve a transação.' }
+                    $expectedImportedHash = [string]$journal.authHashes.PSObject.Properties[[string]$key].Value
+                    if ((Test-Path -LiteralPath $authPath -PathType Leaf) -and (Get-CodexFileSha256 -Path $authPath) -ne $expectedImportedHash) { throw 'A autenticação mudou após a interrupção. Ela e o diário foram preservados para evitar sobrescrever alterações externas.' }
+                    New-Item -ItemType Directory -Path $accountDir -Force | Out-Null
+                    $restoreAuth = "$authPath.restore-$([guid]::NewGuid().ToString('N')).tmp"; [IO.File]::Copy($backupPath,$restoreAuth,$false); Set-CodexSecretAcl -Path $restoreAuth
+                    $discardAuth = $null
+                    if (Test-Path -LiteralPath $authPath -PathType Leaf) { $discardAuth = "$authPath.rollback-discard-$([guid]::NewGuid().ToString('N')).tmp"; [IO.File]::Replace($restoreAuth,$authPath,$discardAuth) } else { [IO.File]::Move($restoreAuth,$authPath) }
+                    if ((Get-CodexFileSha256 -Path $authPath) -ne [string]$meta.hash) { throw 'A autenticação anterior não foi restaurada integralmente.' }
+                    if ($discardAuth -and (Test-Path -LiteralPath $discardAuth -PathType Leaf)) { [IO.File]::Delete($discardAuth); $discardAuth = $null }
+                } elseif (Test-Path -LiteralPath $authPath -PathType Leaf) {
+                    $expected = [string]$journal.authHashes.PSObject.Properties[[string]$key].Value
+                    if (-not $expected -or (Get-CodexFileSha256 -Path $authPath) -ne $expected) { throw "A autenticação em '$key' mudou durante a recuperação; preserve-a e o diário." }
+                    [IO.File]::Delete($authPath)
+                }
+            }
+        }
         foreach ($key in @($journal.keys)) {
             $accountDir = [IO.Path]::GetFullPath((Join-Path $ProfilesRoot ([string]$key)))
             if (-not $accountDir.StartsWith($rootFull, [StringComparison]::OrdinalIgnoreCase)) { throw 'O diário aponta para fora da pasta de contas.' }
@@ -959,13 +999,68 @@ function Restore-CodexPortableImportTransaction {
             $hashProperty = $journal.authHashes.PSObject.Properties[[string]$key]
             if (-not $record -or -not $hashProperty -or -not (Test-Path -LiteralPath $authPath -PathType Leaf) -or (Get-CodexFileSha256 -Path $authPath) -ne [string]$hashProperty.Value) { throw 'O lote marcado como concluído não passou na verificação. Preserve .portable-import e as contas.' }
         }
+        if ($journal.version -eq 2) {
+            foreach ($key in @($journal.writeKeys)) {
+                $authPath = Join-Path (Join-Path $ProfilesRoot ([string]$key)) 'auth.json'; $hashProperty = $journal.authHashes.PSObject.Properties[[string]$key]; $hash = if($hashProperty){[string]$hashProperty.Value}else{''}; $record = @($currentAccounts | Where-Object Key -EQ ([string]$key))[0]
+                if (-not $record -or -not $hash -or -not (Test-Path -LiteralPath $authPath -PathType Leaf) -or (Get-CodexFileSha256 -Path $authPath) -ne $hash) { throw 'Uma autenticação importada não passou na verificação final. Preserve a transação.' }
+            }
+        }
     }
     if (Test-Path -LiteralPath $transactionRoot -PathType Container) { Remove-Item -LiteralPath $transactionRoot -Recurse -Force }
     return $true
 }
 
+function Import-CodexPortableAccountsWithChoices {
+    [CmdletBinding()] param([Parameter(Mandatory=$true)][string]$ProfilesRoot,[Parameter(Mandatory=$true)][string]$Path,[Security.SecureString]$Password,[Parameter(Mandatory=$true)][object[]]$Choices)
+    $mutex=New-CodexSwitcherMutex; $transactionRoot=Join-Path $ProfilesRoot '.portable-import'; $journalPath=Join-Path $transactionRoot 'transaction.json'; $stage=$null; $items=@(); $createdTransactionRoot=$false
+    try {
+        $null=Restore-CodexPortableImportTransaction -ProfilesRoot $ProfilesRoot
+        $items=@(Get-CodexPortableAuthItems -Path $Path -Password $Password)
+        $byName=@{}; foreach($item in $items){$byName[[string]$item.Name]=$item}
+        $accountsPath=Join-Path $ProfilesRoot 'accounts.json';$accounts=@(Get-CodexAccounts -Path $accountsPath);$records=@($accounts);$reserved=@($accounts|ForEach-Object Key);$operations=@();$newKeys=@();$writeKeys=@();$authHashes=@{};$originalAuth=@{};$usedSources=@{}
+        foreach($choice in $Choices){
+            $sourceName=[string]$choice.Name;$action=[string]$choice.Action
+            if(-not $byName.ContainsKey($sourceName) -or $usedSources.ContainsKey($sourceName)){throw 'A seleção contém uma conta inexistente ou repetida.'};$usedSources[$sourceName]=$true
+            if($action -eq 'Ignore'){continue}
+            $item=$byName[$sourceName];$targetKey=if($choice.PSObject.Properties['TargetKey']){[string]$choice.TargetKey}else{''};$targetName=if($choice.PSObject.Properties['NewName']){[string]$choice.NewName}else{''}
+            if($action -in @('Add','Rename')){
+                if(-not $targetName.Trim() -or $targetName.Trim().Length -gt 36){throw 'Use um nome de conta entre 1 e 36 caracteres.'};$targetName=$targetName.Trim()
+                if(@($records|Where-Object {$_.Name -ieq $targetName}).Count){throw "Já existe uma conta chamada '$targetName'."}
+                $baseKey=Get-CodexAccountKeyFromName -Name $targetName;$targetKey=$baseKey;$suffix=2
+                while($reserved -contains $targetKey -or (Test-Path -LiteralPath (Join-Path $ProfilesRoot $targetKey))){$targetKey="$baseKey-$suffix";$suffix++}
+                $reserved+=$targetKey;$newKeys+=$targetKey;$records+=,[pscustomobject]@{Key=$targetKey;Name=$targetName}
+            } elseif($action -in @('Fill','Replace')){
+                $target=@($accounts|Where-Object Key -EQ $targetKey)[0];if(-not $target){throw 'A conta de destino não existe.'}
+                $existingAuth=Test-Path -LiteralPath (Join-Path (Join-Path $ProfilesRoot $targetKey) 'auth.json') -PathType Leaf
+                if($action -eq 'Fill' -and $existingAuth){throw 'A conta já possui login salvo. Escolha substituir, importar com outro nome ou ignorar.'}
+                if($action -eq 'Replace' -and -not $existingAuth){throw 'A conta não possui login salvo. Escolha preencher a conta existente.'}
+            } else {throw "Ação de importação inválida: '$action'."}
+            if($writeKeys -contains $targetKey){throw 'Duas contas do arquivo não podem gravar na mesma conta de destino.'}
+            $writeKeys+=$targetKey;$operations+=,[pscustomobject]@{Key=$targetKey;Action=$action;Item=$item}
+        }
+        if(-not $writeKeys.Count){return @()}
+        if(Test-Path -LiteralPath $transactionRoot -PathType Container){$remaining=@(Get-ChildItem -LiteralPath $transactionRoot -Force);if($remaining.Count){throw 'Há arquivos de uma importação anterior sem diário. Preserve .portable-import e conclua a recuperação antes de importar.'}}
+        New-Item -ItemType Directory -Path $transactionRoot -Force|Out-Null;$createdTransactionRoot=$true;Set-CodexSecretAcl -Path $transactionRoot
+        $stage=Join-Path $transactionRoot ('stage-'+[guid]::NewGuid().ToString('N'));New-Item -ItemType Directory -Path $stage -Force|Out-Null;Set-CodexSecretAcl -Path $stage
+        $originalPath=Join-Path $transactionRoot 'accounts-before.json';[IO.File]::Copy($accountsPath,$originalPath,$true);Set-CodexSecretAcl -Path $originalPath;$originalHash=Get-CodexFileSha256 $originalPath
+        foreach($op in $operations){
+            $key=$op.Key;$authPath=Join-Path (Join-Path $ProfilesRoot $key) 'auth.json';$hadAuth=Test-Path -LiteralPath $authPath -PathType Leaf;$meta=[pscustomobject]@{existed=[bool]$hadAuth;hash=$null;backup=$null}
+            if($hadAuth){$backup=Join-Path $transactionRoot ('auth-before-'+$key+'.bin');[IO.File]::Copy($authPath,$backup,$false);Set-CodexSecretAcl -Path $backup;$meta.hash=Get-CodexFileSha256 $backup;$meta.backup=[IO.Path]::GetFullPath($backup)}
+            $originalAuth[$key]=$meta;$stageDir=Join-Path $stage $key;New-Item -ItemType Directory -Path $stageDir -Force|Out-Null;Set-CodexSecretAcl -Path $stageDir;$stagedAuth=Join-Path $stageDir 'auth.json';[IO.File]::WriteAllBytes($stagedAuth,$op.Item.Auth);Set-CodexSecretAcl -Path $stagedAuth
+            $hash=[BitConverter]::ToString(([Security.Cryptography.SHA256]::Create()).ComputeHash($op.Item.Auth)).Replace('-','');if((Get-CodexFileSha256 $stagedAuth)-ne $hash){throw 'A autenticação preparada não passou na verificação.'};$authHashes[$key]=$hash
+        }
+        $journal=[pscustomobject]@{version=2;phase='prepared';accountsPath=[IO.Path]::GetFullPath($accountsPath);originalPath=[IO.Path]::GetFullPath($originalPath);originalHash=$originalHash;stage=[IO.Path]::GetFullPath($stage);keys=@($newKeys);writeKeys=@($writeKeys);authHashes=[pscustomobject]$authHashes;originalAuth=[pscustomobject]$originalAuth}
+        Write-CodexAtomicJson -Value $journal -Path $journalPath;Set-CodexSecretAcl -Path $journalPath
+        foreach($op in $operations){$discardAuth=$null;$destinationDir=Join-Path $ProfilesRoot $op.Key;New-Item -ItemType Directory -Path $destinationDir -Force|Out-Null;Set-CodexSecretAcl -Path $destinationDir;$destination=Join-Path $destinationDir 'auth.json';$meta=$originalAuth[$op.Key];$currentlyExists=Test-Path -LiteralPath $destination -PathType Leaf;if([bool]$currentlyExists -ne [bool]$meta.existed){throw 'A autenticação de destino mudou após a confirmação. A importação foi cancelada.'};if($meta.existed -and (Get-CodexFileSha256 $destination) -ne [string]$meta.hash){throw 'A autenticação de destino mudou após a confirmação. A importação foi cancelada.'};if(-not $meta.existed -and $op.Key -notin $newKeys -and $currentlyExists){throw 'Uma autenticação apareceu no destino. A importação foi cancelada sem sobrescrevê-la.'};$temporary="$destination.import-$([guid]::NewGuid().ToString('N')).tmp";[IO.File]::Copy((Join-Path (Join-Path $stage $op.Key) 'auth.json'),$temporary,$false);Set-CodexSecretAcl -Path $temporary;if(Test-Path -LiteralPath $destination -PathType Leaf){$discardAuth="$destination.import-discard-$([guid]::NewGuid().ToString('N')).tmp";[IO.File]::Replace($temporary,$destination,$discardAuth)}else{[IO.File]::Move($temporary,$destination)};if((Get-CodexFileSha256 $destination)-ne [string]$authHashes[$op.Key]){throw 'A autenticação importada não passou na verificação final.'};if($discardAuth -and (Test-Path -LiteralPath $discardAuth -PathType Leaf)){[IO.File]::Delete($discardAuth);$discardAuth=$null}}
+        Save-CodexAccounts -Path $accountsPath -Accounts $records;$journal.phase='committed';Write-CodexAtomicJson -Value $journal -Path $journalPath;Set-CodexSecretAcl -Path $journalPath;$null=Restore-CodexPortableImportTransaction -ProfilesRoot $ProfilesRoot
+        return @($operations|ForEach-Object {$_.Item.Name})
+    } catch { $failure=$_;if(Test-Path -LiteralPath $journalPath -PathType Leaf){try{$null=Restore-CodexPortableImportTransaction -ProfilesRoot $ProfilesRoot}catch{throw "A importação falhou e a recuperação precisa de atenção. Preserve '$transactionRoot'. Erro: $($failure.Exception.Message) Recuperação: $($_.Exception.Message)"}}elseif($createdTransactionRoot -and (Test-Path -LiteralPath $transactionRoot -PathType Container)){Remove-Item -LiteralPath $transactionRoot -Recurse -Force};throw $failure }
+    finally {foreach($item in $items){if($item.Auth){[Array]::Clear($item.Auth,0,$item.Auth.Length)}};$mutex.ReleaseMutex();$mutex.Dispose()}
+}
+
 function Import-CodexPortableAccounts {
-    [CmdletBinding()] param([Parameter(Mandatory = $true)][string]$ProfilesRoot, [Parameter(Mandatory = $true)][string]$Path, [Security.SecureString]$Password, [Parameter(Mandatory = $true)][string[]]$Names)
+    [CmdletBinding()] param([Parameter(Mandatory = $true)][string]$ProfilesRoot, [Parameter(Mandatory = $true)][string]$Path, [Security.SecureString]$Password, [string[]]$Names, [object[]]$Choices)
+    if($Choices){return Import-CodexPortableAccountsWithChoices -ProfilesRoot $ProfilesRoot -Path $Path -Password $Password -Choices $Choices}
     $mutex = New-CodexSwitcherMutex
     $transactionRoot = Join-Path $ProfilesRoot '.portable-import'
     $stage = $null; $journalPath = Join-Path $transactionRoot 'transaction.json'

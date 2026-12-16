@@ -29,8 +29,9 @@ LEVAR CONTAS PARA OUTRO COMPUTADOR
 Em Gerenciar contas, escolha Exportar contas. Selecione uma, várias ou todas
 as contas com login salvo. A proteção por senha vem ativada; crie uma senha longa e guarde o arquivo
 .codexaccounts em local privado. No outro computador, escolha Importar contas,
-selecione o arquivo. O aplicativo pedirá senha somente se ele estiver protegido. Depois, marque as contas para importar. A importação
-não muda a conta ativa e não sobrescreve uma conta de mesmo nome.
+selecione o arquivo. O aplicativo pedirá senha somente se ele estiver protegido. Depois, marque as contas para importar. Se o nome
+já existir sem login salvo, você pode preencher essa conta. Se ela já tiver login, escolha substituir, importar com outro nome ou
+ignorar. A autenticação só é substituída após sua escolha explícita. A importação não muda a conta ativa.
 
 Sem senha, o arquivo expõe credenciais recuperáveis a qualquer pessoa com acesso. A exportação sem senha exige confirmação e só deve ser usada se a política corporativa permitir. Para pacotes protegidos, guarde a senha separadamente,
 confirme com o administrador as regras de contas de trabalho gerenciadas e

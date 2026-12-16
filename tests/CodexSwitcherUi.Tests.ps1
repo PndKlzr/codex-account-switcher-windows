@@ -1,5 +1,6 @@
 ﻿function Assert-CodexUi([bool]$Condition, [string]$Message) {
     if (-not $Condition) { throw "UI regression: $Message" }
+    $script:CodexUiAssertions++
 }
 
 function Invoke-CodexUiClick($Control) {
@@ -11,9 +12,13 @@ function Invoke-CodexUiClick($Control) {
     $window.Dispatcher.Invoke([Action]{}, [System.Windows.Threading.DispatcherPriority]::ApplicationIdle)
 }
 
+function Invoke-CodexUiModalClick($Control){
+    if(-not $Control){throw "Modal UI regression: controle não encontrado ($script:LastFindTag)."};$args=New-Object System.Windows.RoutedEventArgs;$args.RoutedEvent=[System.Windows.Controls.Primitives.ButtonBase]::ClickEvent;$args.Source=$Control;$Control.RaiseEvent($args)
+}
+
 function Find-CodexUiButton($Root, [string]$Tag) {
     $script:LastFindTag = $Tag
-    if ($Root -is [System.Windows.Controls.Button] -and ([string]$Root.Tag -eq $Tag -or [string]$Root.Content -eq $Tag)) { return $Root }
+    if ($Root -is [System.Windows.Controls.Button] -and ([string]$Root.Tag -eq $Tag -or [string]$Root.Content -eq $Tag -or [System.Windows.Automation.AutomationProperties]::GetName($Root) -eq $Tag)) { return $Root }
     if ($Root -is [System.Windows.DependencyObject]) {
         if ($Root -is [System.Windows.Media.Visual] -or $Root -is [System.Windows.Media.Media3D.Visual3D]) {
             $count = [System.Windows.Media.VisualTreeHelper]::GetChildrenCount($Root)
@@ -29,7 +34,15 @@ function Find-CodexUiButton($Root, [string]$Tag) {
     return $null
 }
 
+function Find-CodexUiElementByTag($Root,[string]$Tag){
+    if($Root -is [System.Windows.DependencyObject]){
+        if($Root.PSObject.Properties['Tag'] -and [string]$Root.Tag -eq $Tag){return $Root}
+        if($Root -is [System.Windows.Media.Visual] -or $Root -is [System.Windows.Media.Media3D.Visual3D]){$count=[System.Windows.Media.VisualTreeHelper]::GetChildrenCount($Root);for($index=0;$index -lt $count;$index++){$found=Find-CodexUiElementByTag ([System.Windows.Media.VisualTreeHelper]::GetChild($Root,$index)) $Tag;if($found){return $found}}}
+        foreach($child in [System.Windows.LogicalTreeHelper]::GetChildren($Root)){if($child -is [System.Windows.DependencyObject]){$found=Find-CodexUiElementByTag $child $Tag;if($found){return $found}}}
+    };return $null
+}
 function Invoke-CodexSwitcherUiTests {
+    $script:CodexUiAssertions=0
     $window.Show()
     $window.Dispatcher.Invoke([Action]{}, [System.Windows.Threading.DispatcherPriority]::ApplicationIdle)
     Assert-CodexUi $window.IsVisible 'a janela integrada abre e permanece visível'
@@ -207,6 +220,70 @@ function Invoke-CodexSwitcherUiTests {
     $releaseTimer.Start();$frameTimer.Start();[System.Windows.Threading.Dispatcher]::PushFrame($dispatcherFrame)
     Assert-CodexUi ($closeState.Completed -and $window.IsEnabled) 'app-close completion restores the window and invokes the queued switch action'
     $script:SyntheticProcessState = $null
+
+    # Exercise the production ShowDialog import path with real WPF controls,
+    # while all account stores and auth payloads remain synthetic.
+    $modalSourceRoot=Join-Path $profilesRoot 'modal-fixture-source';New-Item -ItemType Directory -Path $modalSourceRoot -Force|Out-Null
+    $modalSourceAccounts=Join-Path $modalSourceRoot 'accounts.json';$null=New-CodexAccountStore -Path $modalSourceAccounts;$modalSourceKeys=@{}
+    foreach($sourceName in @('Modal Fill','Modal Replace','Modal Rename','Modal Ignore','Modal Protected')){$sourceRecord=Add-CodexAccountRecord -Path $modalSourceAccounts -Name $sourceName;$modalSourceKeys[$sourceName]=$sourceRecord.Key;$sourceAuth=Join-Path (Join-Path $modalSourceRoot $sourceRecord.Key) 'auth.json';New-Item -ItemType Directory -Path (Split-Path -Parent $sourceAuth) -Force|Out-Null;[IO.File]::WriteAllText($sourceAuth,(ConvertTo-Json @{fixture=('SOURCE_'+($sourceName -replace ' ','_'))} -Compress));Set-CodexSecretAcl -Path $sourceAuth}
+    $modalBundle=Join-Path $profilesRoot 'modal-import-fixtures.codexaccounts';$null=Export-CodexPortableAccounts -ProfilesRoot $modalSourceRoot -Keys @($modalSourceKeys.Values) -Unprotected -Path $modalBundle;$modalItems=@(Get-CodexPortableAccountPreview -Path $modalBundle)
+    $modalTargets=@{};foreach($targetName in @('Modal Fill','Modal Replace','Modal Rename','Modal Ignore')){$record=Add-CodexAccountRecord -Path $accountsPath -Name $targetName;$modalTargets[$targetName]=$record;$targetAuth=Join-Path (Join-Path $profilesRoot $record.Key) 'auth.json';if($targetName -ne 'Modal Fill'){New-Item -ItemType Directory -Path (Split-Path -Parent $targetAuth) -Force|Out-Null;[IO.File]::WriteAllText($targetAuth,(ConvertTo-Json @{fixture=('KEEP_'+($targetName -replace ' ','_'))} -Compress));Set-CodexSecretAcl -Path $targetAuth}};$script:Accounts=@(Get-CodexAccounts -Path $accountsPath)
+    $global:CodexSwitcherForceImportModal=$true;$script:PortableIsUnprotected=$true;$script:PortablePath=$modalBundle;$script:PortablePassword=$null
+    function Add-CodexModalTestAction([string]$Title,[scriptblock]$Action){$global:CodexSwitcherModalTestActions.Enqueue([pscustomobject]@{Title=$Title;Action=$Action})}
+    function Start-CodexModalImport([string]$AccountName){$global:CodexSwitcherModalTestError=$null;$script:PortableSelection=@{};$script:PortableChoiceIndicators=@{};foreach($item in $modalItems){$script:PortableSelection[[string]$item.Name]=$false};Open-PortableSelection $modalItems 'Import' $modalBundle;if($global:CodexSwitcherModalTestError){throw "Modal integration test failed: $global:CodexSwitcherModalTestError"}}
+
+    $beforeModalCancel=$script:Accounts.Count;$global:CodexSwitcherModalTestActions=New-Object System.Collections.Queue
+    Add-CodexModalTestAction 'Importar contas' {param($dialog) Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'Cancelar importação')}.GetNewClosure()
+    Start-CodexModalImport 'Modal Fill'
+    Assert-CodexUi ($script:Accounts.Count -eq $beforeModalCancel -and $window.IsVisible) 'modal cancel closes only import dialog and preserves the main selector'
+    $global:CodexSwitcherModalTestActions=New-Object System.Collections.Queue
+    Add-CodexModalTestAction 'Importar contas' {param($dialog) Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'Fechar diálogo')}.GetNewClosure()
+    Start-CodexModalImport 'Modal Fill'
+    Assert-CodexUi ($script:Accounts.Count -eq $beforeModalCancel -and $window.IsVisible) 'modal close button closes only import dialog and preserves the main selector'
+
+    $global:CodexSwitcherModalTestActions=New-Object System.Collections.Queue
+    Add-CodexModalTestAction 'Importar contas' {param($dialog) Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'portable:Modal Fill');Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'Importar selecionadas')}.GetNewClosure()
+    Add-CodexModalTestAction 'Conta já existe' {param($dialog) Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'conflict:fill')}.GetNewClosure()
+    Start-CodexModalImport 'Modal Fill'
+    $fillModalAuth=Join-Path (Join-Path $profilesRoot $modalTargets['Modal Fill'].Key) 'auth.json'
+    Assert-CodexUi ((Test-Path -LiteralPath $fillModalAuth) -and $script:Accounts.Count -eq ($beforeModalCancel+0) -and $window.IsVisible) 'production import modal offers and completes filling an existing account without auth'
+
+    $replaceModalAuth=Join-Path (Join-Path $profilesRoot $modalTargets['Modal Replace'].Key) 'auth.json';$replaceModalBefore=(Get-FileHash $replaceModalAuth -Algorithm SHA256).Hash
+    $global:CodexSwitcherModalTestActions=New-Object System.Collections.Queue
+    Add-CodexModalTestAction 'Importar contas' {param($dialog) Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'portable:Modal Replace');Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'Importar selecionadas')}.GetNewClosure()
+    Add-CodexModalTestAction 'Conta já existe' {param($dialog) Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'conflict:replace')}.GetNewClosure()
+    Start-CodexModalImport 'Modal Replace'
+    Assert-CodexUi ((Get-FileHash $replaceModalAuth -Algorithm SHA256).Hash -ne $replaceModalBefore -and $window.IsVisible) 'production import modal replaces saved auth only after explicit confirmation'
+
+    $global:CodexSwitcherModalTestActions=New-Object System.Collections.Queue
+    Add-CodexModalTestAction 'Importar contas' {param($dialog) Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'portable:Modal Rename');Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'Importar selecionadas')}.GetNewClosure()
+    Add-CodexModalTestAction 'Conta já existe' {param($dialog) $field=Find-CodexUiElementByTag $dialog 'conflict-name';$field.Text='Conta alternativa com acento';Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'conflict:rename')}.GetNewClosure()
+    Start-CodexModalImport 'Modal Rename'
+    $alternateModalRecord=@($script:Accounts|Where-Object Name -EQ 'Conta alternativa com acento')[0]
+    Assert-CodexUi ($alternateModalRecord -and (Test-Path -LiteralPath (Join-Path (Join-Path $profilesRoot $alternateModalRecord.Key) 'auth.json')) -and $window.IsVisible) 'production import modal imports a duplicate under an editable alternate name'
+
+    $ignoreModalAuth=Join-Path (Join-Path $profilesRoot $modalTargets['Modal Ignore'].Key) 'auth.json';$ignoreModalBefore=(Get-FileHash $ignoreModalAuth -Algorithm SHA256).Hash
+    $global:CodexSwitcherModalTestActions=New-Object System.Collections.Queue
+    Add-CodexModalTestAction 'Importar contas' {param($dialog) Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'portable:Modal Ignore');Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'Importar selecionadas')}.GetNewClosure()
+    Add-CodexModalTestAction 'Conta já existe' {param($dialog) Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'conflict:ignore')}.GetNewClosure()
+    Start-CodexModalImport 'Modal Ignore'
+    Assert-CodexUi ((Get-FileHash $ignoreModalAuth -Algorithm SHA256).Hash -eq $ignoreModalBefore -and $window.IsVisible) 'production import modal ignore leaves existing auth unchanged and main window open'
+
+    $modalProtectedBundle=Join-Path $profilesRoot 'modal-protected-import-fixture.codexaccounts';$modalPassword=ConvertTo-SecureString 'synthetic-modal-password-2026' -AsPlainText -Force
+    try{$null=Export-CodexPortableAccounts -ProfilesRoot $modalSourceRoot -Keys @($modalSourceKeys['Modal Protected']) -Password $modalPassword -Path $modalProtectedBundle}finally{$modalPassword.Dispose()}
+    $script:PortablePath=$modalProtectedBundle;$global:CodexSwitcherModalTestActions=New-Object System.Collections.Queue
+    Add-CodexModalTestAction 'Desbloquear arquivo' {param($dialog) $field=Find-CodexUiElementByTag $dialog 'import-password';$field.Password='senha incorreta sintética';Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'Continuar');$errorBlock=Find-CodexUiElementByTag $dialog 'modal-error';if(-not $errorBlock -or [string]::IsNullOrWhiteSpace($errorBlock.Text)){throw 'A senha incorreta não foi apresentada como erro visível.'};$field.Password='synthetic-modal-password-2026';Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'Continuar')}.GetNewClosure()
+    Add-CodexModalTestAction 'Importar contas' {param($dialog) Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'portable:Modal Protected');Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'Importar selecionadas')}.GetNewClosure()
+    $global:CodexSwitcherModalTestError=$null;Open-PortableImportPassword $modalProtectedBundle;if($global:CodexSwitcherModalTestError){throw "Modal de senha falhou: $global:CodexSwitcherModalTestError"}
+    $protectedImported=@($script:Accounts|Where-Object Name -EQ 'Modal Protected')[0];Assert-CodexUi ($protectedImported -and (Test-Path -LiteralPath (Join-Path (Join-Path $profilesRoot $protectedImported.Key) 'auth.json')) -and $window.IsVisible) 'production protected import modal validates password, presents a clear wrong-password error, and imports successfully'
+
+    $cancelConflictAuth=(Get-FileHash $replaceModalAuth -Algorithm SHA256).Hash;$global:CodexSwitcherModalTestActions=New-Object System.Collections.Queue
+    Add-CodexModalTestAction 'Importar contas' {param($dialog) Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'portable:Modal Replace');Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'Importar selecionadas')}.GetNewClosure()
+    Add-CodexModalTestAction 'Conta já existe' {param($dialog) $owner=$dialog.Owner;Invoke-CodexUiModalClick (Find-CodexUiButton $dialog 'Cancelar conflito');$owner.Dispatcher.BeginInvoke([Action]{Invoke-CodexUiModalClick (Find-CodexUiButton $owner 'Cancelar importação')}.GetNewClosure())|Out-Null}.GetNewClosure()
+    Start-CodexModalImport 'Modal Replace'
+    Assert-CodexUi ((Get-FileHash $replaceModalAuth -Algorithm SHA256).Hash -eq $cancelConflictAuth -and $window.IsVisible) 'canceling a conflict confirmation leaves saved auth and selector unchanged'
+    Assert-CodexUi ($global:CodexSwitcherModalTestActions.Count -eq 0) 'all planned production-modal test interactions were consumed'
+    $global:CodexSwitcherForceImportModal=$false;$global:CodexSwitcherModalTestActions=$null
     $window.Close()
-    Write-Output 'PASS: WPF integrated UI interactions (synthetic data only)'
+    Write-Output ('PASS: WPF integrated UI interactions (synthetic data only; {0} assertions)' -f $script:CodexUiAssertions)
 }
